@@ -63,7 +63,7 @@ Percent of variants each similarity floor removes (117 seeds, `--n=50`):
 
 A floor of 0.55 removes 29% of expansion output and keeps 95 to 99% of paraphrase-class variants. A floor of 0.70 without expansion drops about one in six paraphrase-class variants.
 
-For perplexity, a ceiling of 200 to 300 works on clean seeds of medium length or longer. On short seeds (4 words or fewer) or disfluent ones, valid variants often exceed 10,000, so a ceiling will throw away good output.
+For perplexity, a ceiling of 200 to 300 works on clean seeds of medium length or longer. On short or disfluent seeds, valid variants often exceed 10,000, so a ceiling will throw away good output.
 
 My recommendation: run without filters, sort the CSV by similarity ascending and perplexity descending, look at what sits near your threshold, then filter.
 

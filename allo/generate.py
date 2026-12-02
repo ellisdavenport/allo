@@ -620,9 +620,10 @@ def generate_variants(
         n=100: ~80 llm  + ~44 constrained + ~65 mlm  + ~25 expansion = ~213
 
     MLM output is bounded by utterance length × valid candidates per position.
-    Measured ceilings: ~48 variants for short seeds (1-4 words), ~75 for
-    medium (5-9 words), effectively unbounded within --n <= 100 for long
-    (10+ words).
+    Measured ceilings: ~48 variants for short seeds, ~75 for medium, and
+    effectively unbounded within --n <= 100 for long seeds (13+ words).
+    Length labels come from the seed set and are judgment-based; see
+    evaluation/seed_set_methodology.md.
 
     LLM paraphrasing has a content ceiling on short seeds: ~71% efficiency
     at --n=100 on short seeds vs ~97% on long seeds.

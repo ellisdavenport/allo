@@ -77,10 +77,12 @@ The 16 blind-spot cases matter most, since they test whether the judge gets righ
 
 ### Results
 
-| Dimension | Exact match | Within ±1 |
-|:---|---:|---:|
-| Equivalence | 56% | 88% |
-| Naturalness | 64% | 92% |
+| Dimension | Exact match | Within ±1 | Within ±2 |
+|:---|---:|---:|---:|
+| Equivalence | 42% | 88% | 98% |
+| Naturalness | 62% | 92% | 98% |
+
+The judge was stricter than me on equivalence (mean difference −0.56) and slightly more lenient on naturalness (+0.20). Figures are from `llm_judge_calibration_v1.csv`.
 
 The judge got all 16 blind-spot cases right. It caught changed times, dates, and names despite high similarity; rated "kill the lights" equivalent to "turn off the lights" despite low similarity; and rated short disfluent utterances natural despite high perplexity.
 
@@ -219,7 +221,7 @@ Roughly in order of value for effort:
 **Data**
 - Input: `evaluation/results/scoring_ranges/scoring_ranges_aggregate.csv`
 - Output: `evaluation/runs/llm_judge_aggregate_v1.csv` (16,962 rows, 16,959 scored)
-- Calibration: `evaluation/runs/judge_calibration_audited.csv`
+- Calibration: `llm_judge_calibration_v1.csv` (Day 1 predictions and judge scores)
 
 **To rerun**
 
