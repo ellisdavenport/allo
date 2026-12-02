@@ -34,7 +34,7 @@ The seed set is the shared input for every evaluation study, so findings can be 
 | `syntactic_type` | Main syntactic structure (below) |
 | `register` | `formal`, `neutral`, or `colloquial` |
 | `lexical_complexity` | One or more complexity tags (below), semicolon-separated |
-| `utterance_length` | `short` (1 to 4 words), `medium` (5 to 9), `long` (10+) |
+| `utterance_length` | `short`, `medium`, or `long`, assigned by judgment rather than a word-count rule. Whitespace word counts: short 2 to 9, medium 7 to 12, long 13 to 20; short and medium overlap at 7 to 9 words. |
 | `notes` | Ambiguous categorizations, pragmatic properties, review flags |
 | `speech_phenomena` | Disfluency type, or empty for clean speech |
 
@@ -105,11 +105,13 @@ Very reduced speech ("lights off", "call call mom") counts as `colloquial`, not 
 
 ## Utterance length
 
-| Band | Words | Notes |
-|---|---|---|
-| `short` | 1 to 4 | Relevant to the MLM ceiling analysis |
-| `medium` | 5 to 9 | Most common band |
-| `long` | 10+ | Tests embedding and constrained-rewriting compliance |
+Length labels were assigned by judgment, not by a word-count rule. Long is a clean cut at 13+ words; short and medium overlap at 7 to 9 words.
+
+| Band | Seeds | Words (whitespace) | Notes |
+|---|---|---|---|
+| `short` | 63 | 2 to 9 | Relevant to the MLM ceiling analysis |
+| `medium` | 34 | 7 to 12 | |
+| `long` | 20 | 13 to 20 | Tests embedding and constrained-rewriting compliance |
 
 ## Disfluencies
 
@@ -134,7 +136,7 @@ Ten seeds are enough to see whether allo handles disfluent input reasonably, but
 
 **Sparse domains.** Entertainment trivia (5) and contact center (6) results are exploratory.
 
-**Labels not yet validated.** I assigned all labels myself. A second annotator and an agreement measure are planned, starting with the seeds flagged in the notes column.
+**Labels not yet validated.** I assigned all labels myself, including length, which follows no strict word-count rule. A second annotator and an agreement measure are planned, starting with the seeds flagged in the notes column.
 
 ## Version history
 
