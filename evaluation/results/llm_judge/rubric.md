@@ -1,80 +1,69 @@
-# LLM-as-judge rubric for allo
+# LLM-as-judge rubric
 
-This document describes the design of the rubric used for LLM-as-judge evaluation of allo-generated variants. The rubric is operationalized in `judge_prompt.py` and applied via `llm_judge.py`. This document is the human-readable design rationale for the writeup.
+This explains how I designed the rubric for judging allo's variants. The rubric itself lives in `judge_prompt.py` and is applied by `llm_judge.py`.
 
-**Status:** locked at `PROMPT_VERSION = v1.0-locked` following Day 1 calibration. Subsequent rubric changes require a fresh version bump and recalibration; the locked status is recorded in the prompt version string so cached judgments under earlier versions are mechanically invalidated.
+**Status:** locked as `PROMPT_VERSION = v1.0-locked` after calibration. Any change needs a new version and recalibration. Because the version is stored with every judgment, scores from an earlier version can't be mixed in by accident.
 
----
+## Goals
 
-## Design goals
+1. **Measure what the surface metrics miss.** `scoring_ranges.md` found that cosine similarity drops sharply on named-entity swaps and undershoots on heavy synonymy, and that perplexity is unreliable on short and disfluent seeds. The rubric needs to be able to disagree with the surface metrics on exactly these cases.
 
-The rubric is designed to do three things:
+2. **Keep the dimensions independent.** Two correlated dimensions waste judge calls. Semantic equivalence and naturalness are independent: a fluent variant can change the meaning, and an awkward one can keep it.
 
-1. **Score variants on dimensions the existing surface metrics measure imperfectly.** Cosine similarity from `all-MiniLM-L6-v2` and GPT-2 perplexity have documented blind spots identified in `evaluation/results/scoring_ranges/scoring_ranges.md`: similarity drops sharply on named entity substitutions and undershoots on deep synonymy; perplexity is unreliable on short and disfluent seeds. The rubric dimensions need to be capable of producing scores that diverge from the surface metrics on exactly these cases.
+3. **Work for all four strategies.** The same rubric has to handle close paraphrases (mostly high equivalence) and expansion variants (mid equivalence by design).
 
-2. **Be genuinely orthogonal.** Two correlated dimensions waste judge calls and weaken the integration commit's case for the judge as a third metric. The two dimensions chosen — semantic equivalence and naturalness — are naturally orthogonal: a fluent variant can shift meaning, an awkward variant can preserve it.
-
-3. **Be applicable across all four generation strategies.** The same rubric scores LLM paraphrases, constrained rewrites, MLM substitutions, and semantic expansion variants. This requires the dimension definitions to work on both close paraphrases (where most variants will be high equivalence) and adjacent-intent expansion variants (where most variants will be mid equivalence by design).
-
-The rubric does not score "intent preservation" as a separate dimension. That dimension was considered and rejected because (a) it correlates heavily with semantic equivalence on most variants, (b) the substitutability anchoring needed to dissociate it produces awkward judgments on cross-domain pragmatic variants, and (c) two clean dimensions outperform three muddled ones in practice.
-
----
+I considered a third dimension, intent preservation, and dropped it: it tracked equivalence closely on most variants, separating the two required anchors that gave odd results on cross-domain variants, and two clear dimensions work better than three muddy ones.
 
 ## Dimension 1: Semantic equivalence
 
-**Question:** How closely does the variant preserve the seed's meaning?
+**Question:** how closely does the variant keep the seed's meaning?
 
-| Score | Anchor description |
-|:-----:|:-------------------|
-| **5** | Equivalent. The variant expresses the same proposition, request, or question as the seed. Substituting it for the seed in any reasonable context would produce no functional difference. **Includes paraphrases that share little vocabulary but preserve identical meaning.** |
-| **4** | Closely related. The variant expresses the same core meaning with a minor shift in scope, specificity, emphasis, or politeness. The communicative goal is preserved. |
-| **3** | Adjacent. The variant expresses related but meaningfully different content. The action, scope, or referent has shifted, but it remains recognizably in the same domain or context as the seed. |
-| **2** | Loosely related. The variant shares some structural or topical elements with the seed (a verb, a noun, a question pattern) but expresses substantially different content. **Includes named-entity substitutions where the entity has changed.** |
-| **1** | Unrelated. The variant has no meaningful semantic connection to the seed. |
+| Score | Anchor |
+|:-----:|:-------|
+| **5** | Equivalent. Same proposition, request, or question. Swapping it for the seed would make no functional difference in any reasonable context. **Includes paraphrases that share little vocabulary but preserve identical meaning.** |
+| **4** | Closely related. Same core meaning, with a minor shift in scope, specificity, emphasis, or politeness. The communicative goal is the same. |
+| **3** | Adjacent. Related but meaningfully different: the action, scope, or referent has changed, but it's clearly in the same domain. |
+| **2** | Loosely related. Shares some structure or topic (a verb, a noun, a question pattern) but says something substantially different. **Includes named-entity substitutions where the entity has changed.** |
+| **1** | Unrelated. No meaningful connection to the seed. |
 
-### Why the bolded clauses
+### The bolded clauses
 
-The bolded clauses on rows 5 and 2 are the explicit handles for the metric blind spots:
+These target the similarity metric's blind spots.
 
-- **Row 5's clause** ("paraphrases that share little vocabulary but preserve identical meaning") cues the judge to score deep-synonymy paraphrases as 5. The cosine similarity metric undershoots these (e.g. "play something uh relaxing" → "can you select a laid back track" scored 0.103). The rubric explicitly tells the judge to recognize them as equivalent.
+- **Row 5** tells the judge to score heavy-synonymy paraphrases as equivalent. Cosine similarity undershoots them: "play something uh relaxing" → "can you select a laid back track" scored 0.103.
+- **Row 2** tells the judge where named-entity swaps go. Similarity scores them very low ("what's the capital of australia" → "what's the capital of babylon" scored 0.059), as if they were unrelated. They are structurally and topically related but refer to something else, so 2 fits better than 1.
 
-- **Row 2's clause** ("named-entity substitutions where the entity has changed") cues the judge to score MLM variants where the substituted token is a named entity as 2. The cosine similarity metric scores these very low (e.g. "what's the capital of australia" → "what's the capital of babylon" scored 0.059), which is in the vicinity of correct but framed as if the variant is unrelated. Anchoring at 2 rather than 1 reflects that the variant is structurally and topically related but referentially distinct.
+### Expansion variants
 
-### Expansion variants and the 3-4 band
-
-Semantic expansion is designed to produce variants that are *adjacent intent*, not paraphrases. By design, these variants land in the 3-4 band — they share domain and communicative context with the seed but differ in scope, degree, or action. The rubric does not penalize this; it places expansion variants where they belong on the scale.
-
----
+Expansion is meant to produce adjacent intents, so its variants should land at 3 or 4. The rubric doesn't penalize that; it just places them on the scale.
 
 ## Dimension 2: Naturalness
 
-**Question:** How natural and fluent is the variant **as a standalone English utterance**?
+**Question:** how natural is the variant **as a standalone English utterance**?
 
-| Score | Anchor description |
-|:-----:|:-------------------|
-| **5** | Fluent. The variant reads as natural English a real speaker would produce. No grammatical or collocational issues. **Short utterances and casual register are fine if they sound natural.** |
-| **4** | Slightly marked. The variant is fluent but mildly unidiomatic — a slightly unusual word choice or phrasing that doesn't break grammaticality. |
-| **3** | Awkward. The variant is grammatical but reads as stilted, mechanical, or unidiomatic. A native speaker would notice something off. |
-| **2** | Strained. The variant has grammatical issues or unnatural collocations that would make a native speaker hesitate, but the meaning is still recoverable. |
-| **1** | Broken. The variant is ungrammatical, incoherent, or contains errors that prevent normal interpretation. |
+| Score | Anchor |
+|:-----:|:-------|
+| **5** | Fluent. Natural English a real speaker would say, with no grammatical or collocation problems. **Short utterances and casual register are fine if they sound natural.** |
+| **4** | Slightly marked. Fluent but a little unidiomatic: an unusual word or phrasing that is still grammatical. |
+| **3** | Awkward. Grammatical but stilted or mechanical. A native speaker would notice. |
+| **2** | Strained. Grammatical problems or odd collocations that would make a native speaker hesitate; meaning still recoverable. |
+| **1** | Broken. Ungrammatical or incoherent. |
 
-### Why the bolded clause
+### The bolded clause
 
-The bolded clause on row 5 ("Short utterances and casual register are fine if they sound natural") cues the judge to score variants like "call mom" as 5 even though GPT-2 perplexity scores them in the tens of thousands. The perplexity inflation on short and disfluent seeds is mechanical, not a reflection of unnaturalness, and the rubric explicitly tells the judge not to penalize these.
+It tells the judge to score utterances like "call mom" as 5, even though GPT-2 gives them perplexity in the tens of thousands. That inflation is an artifact of length, not a sign of unnaturalness.
 
-### Standalone-utterance framing
+### Judging the variant alone
 
-Naturalness is judged of the variant **as a standalone utterance**, not in pragmatic context against the seed. A variant like "avoid the ambiguity" is fluent English in isolation and scores 5 on naturalness even if it would be an odd paraphrase of "avoid the highway" — that contextual oddness belongs on the equivalence axis, not the naturalness axis. This separation keeps the two dimensions orthogonal. Day 1 calibration confirmed the judge applies this framing consistently; predictions that brought in contextual oddness diverged from the judge in a recurring pattern documented in the calibration findings below.
+Naturalness is judged on the variant by itself, not against the seed. "avoid the ambiguity" is fluent English and scores 5 on naturalness even though it's a strange paraphrase of "avoid the highway"; that problem belongs on the equivalence axis. Keeping them apart keeps the dimensions independent. Calibration showed the judge applied this consistently (see below).
 
-### Awkward MLM substitutions and the 2-3 band
+### Awkward MLM substitutions
 
-MLM substitution sometimes produces grammatically valid but unidiomatic outputs — for example, swapping a verb's collocational partner for a near-synonym that doesn't compose naturally. The rubric places these in the 2-3 band. This dimension is where MLM's specific failure pattern shows up most clearly.
-
----
+MLM sometimes swaps a word for a near-synonym that doesn't collocate with its neighbors, giving grammatical but unidiomatic output. These belong at 2 or 3, and this is where MLM's failure pattern shows up most clearly.
 
 ## Output format
 
-The judge produces JSON with rationale-before-score ordering on each dimension:
+The judge returns JSON, with each rationale before its score:
 
 ```json
 {
@@ -85,33 +74,25 @@ The judge produces JSON with rationale-before-score ordering on each dimension:
 }
 ```
 
-Rationale-before-score is intentional. Producing the rationale first means the score is conditioned on the reasoning; producing it after means the score is generated and then the rationale post-hoc-justifies it. The former pattern produces better-calibrated scores and rationales that drive rather than rationalize the judgment. The rationale field is also the primary input to the diagnostic phase — clustering rationales surfaces recurring quality patterns that the score distributions alone don't reveal.
+The order is deliberate. Writing the rationale first means the score follows from the reasoning; writing it second invites the model to justify a score it already picked. The rationales are also what I used for the failure analysis, since clustering them shows patterns the score distributions don't.
 
----
+## Worked examples in the prompt
 
-## Calibration anchors in the prompt
+1. **High equivalence, high naturalness:** "remind me to call the doctor tomorrow morning" → "set a reminder to call the doctor tomorrow morning" (5/5).
+2. **Low equivalence, high naturalness:** "what's the capital of australia" → "what's the capital of babylon." Fluent but a different question; shows a same-structure, different-referent variant landing at 2.
+3. **High equivalence through heavy synonymy:** "turn it up" → "boost the volume would you" (5/5). Different words don't mean different meaning.
 
-Every judgment call includes three worked examples in the prompt:
-
-1. **High equivalence + high naturalness** — A clean paraphrase ("remind me to call the doctor tomorrow morning" → "set a reminder to call the doctor tomorrow morning"). Demonstrates the canonical 5/5 case.
-
-2. **Low equivalence + high naturalness** — A named entity substitution ("what's the capital of australia" → "what's the capital of babylon"). Demonstrates that grammatical fluency does not imply semantic equivalence, and shows how a same-structure-different-referent variant lands at 2 on equivalence.
-
-3. **High equivalence + high naturalness via deep synonymy** — A paraphrase that swaps almost all vocabulary ("turn it up" → "boost the volume would you"). Demonstrates that vocabulary divergence does not imply semantic divergence, addressing the synonymy gap directly.
-
-The fourth corner of the 2D space (high equivalence + low naturalness) is not included as a worked example. The dimension definitions handle this case via Likert interpolation; Day 1 calibration showed no systematic mishandling of this corner that a fourth anchor would address.
+There's no example for high equivalence with low naturalness. The anchor definitions cover it, and calibration didn't show the judge mishandling that case.
 
 ### Anchor leakage
 
-The three anchor seeds (seed IDs 12, 35, and 63 in `allo_seed_set.csv`) are present in the scoring_ranges aggregate. This is documented leakage: the judge sees the anchor case-and-answer in the prompt and then encounters the same case in the Day 2 run. Day 1 calibration confirmed concrete leakage on one of the three anchors — row 1 of the calibration set is Example 2 verbatim, and the judge produced word-for-word identical rationales on that row. Row 9 (= Example 3 verbatim) produced a different rationale with the same score, so leakage was partial rather than total across the anchors.
+The three example seeds (IDs 12, 35, and 63 in `allo_seed_set.csv`) are also in the scoring ranges aggregate, so the judge sees the answer in the prompt and then meets the same case in the run. Calibration confirmed this for one example: row 1 of the calibration set is Example 2 verbatim, and the judge's rationale was word-for-word identical. Row 9 (Example 3 verbatim) got the same score with a different rationale, so the leakage is partial.
 
-The choice to retain the v1.0 anchors despite the leakage was made on Day 1 in favor of measuring rather than reasoning about the issue. Day 2 analysis excludes anchor-exact-match variants from any agreement, correlation, or independence-dependent statistics. Future iterations of the rubric should use synthetic seeds outside the 117-seed set for anchors.
+I kept the v1.0 examples so I could measure the leakage instead of guessing at it. The main analysis excludes exact matches to the examples from agreement, correlation, and other statistics that assume independence. Future versions should use synthetic seeds outside the 117-seed set.
 
----
+## Calibration findings
 
-## Day 1 calibration findings
-
-The rubric was applied to a 50-variant calibration set spanning the metric blind spots, expansion mid-range, low/low corner, constrained transform failures, and disfluent seeds beyond the two cited in the scoring ranges writeup. 20 variants were pre-filled from documented examples in the scoring ranges study or constructed for edge-of-scale coverage; 30 were sampled from the aggregate at `--n=50`. Predictions were made by a single annotator (the project author) before judge scores were obtained.
+I applied the rubric to 50 variants covering the metric blind spots, mid-range expansion, the low/low corner, constrained-transform failures, and more disfluent seeds. 20 were taken from examples in the scoring ranges study or built to cover the ends of the scale; 30 were sampled from the aggregate at `--n=50`. I scored them all myself before seeing the judge's scores.
 
 **Agreement:**
 
@@ -120,36 +101,29 @@ The rubric was applied to a 50-variant calibration set spanning the metric blind
 | Semantic equivalence | 42% | 88% | 98% |
 | Naturalness | 62% | 92% | 98% |
 
-Mean signed deltas: equivalence −0.56, naturalness +0.20 (judge is stricter on equivalence and slightly more lenient on naturalness than predictions).
+Mean signed difference (judge minus me): equivalence −0.56, naturalness +0.20. The judge was stricter than me on equivalence and slightly more lenient on naturalness.
 
-**Blind-spot handling:**
+**Blind spots:** all 16 targeted cases came out as expected.
 
-All 16 cases targeting the three documented metric blind spots were scored consistently with the metric-divergence hypothesis:
+- Named-entity swaps: 6/6 scored equivalence 2 or below despite high naturalness
+- Heavy synonymy: 6/6 scored equivalence 4 or above despite low similarity
+- Short or disfluent seeds: 4/4 scored naturalness 4 or above despite perplexity over 1,000
 
-- Named entity substitutions: 6/6 scored equivalence ≤2 despite high naturalness
-- Deep synonymy paraphrases: 6/6 scored equivalence ≥4 despite low cosine similarity
-- Perplexity pathology on short/disfluent seeds: 4/4 scored naturalness ≥4 despite perplexity > 1,000
+The clearest single example is row 42, "turn it up" → "have it increased" (a passive-voice rewrite). Similarity was 0.26; I predicted equivalence 5 and the judge gave 5.
 
-The single strongest demonstration of the judge adding signal beyond surface metrics is calibration row 42 ("turn it up" → "have it increased"): cosine similarity 0.26, predicted equivalence 5, judge equivalence 5. The constrained:passive_voice variant preserves intent through near-total vocabulary change, which the embedding undershoots and the judge correctly recognizes.
+**Where the judge and I disagreed:** ten variants differed by 2 or more points, in two patterns.
 
-**Interpretive divergences from predictions:**
+1. *Standalone vs in-context naturalness.* The judge followed the standalone framing; I sometimes marked a variant down for sounding odd as a paraphrase of its seed. That's my reading drifting from the rubric, not a rubric bug.
+2. *Strict vs loose equivalence.* The judge treated factual changes (Wednesday → Thursday, rain → cloudy) as real equivalence drops; I sometimes counted them as the same intent. In row 37 I missed a factual change the judge caught, which suggests it is reasoning rather than echoing my labels.
 
-Ten variants showed divergences of 2+ Likert points between prediction and judge. Two systematic patterns emerged:
+I recorded these as findings rather than changing the rubric. The locked rubric went into the full run with both readings documented.
 
-1. *Standalone vs in-context naturalness.* The judge consistently applied the rubric's standalone framing; predictions occasionally brought in contextual oddness (variants that read fluent in isolation but odd as paraphrases of the specific seed). This is a rubric-interpretation pattern, not a rubric bug. The standalone framing is intentional and is documented in the dimension definition above.
+## Scope and limitations
 
-2. *Strict vs pragmatic equivalence.* The judge scored factual shifts (Wednesday → Thursday, rain → cloudy) as significant equivalence drops; predictions sometimes treated these as preserved intent. On one such case (calibration row 37) the prediction missed a factual change that the judge caught, confirming the judge is doing real reasoning rather than rubber-stamping predictions.
+The judge isn't validated against human annotation. The study is comparative: does the judge disagree with the surface metrics where the scoring ranges study predicted, and do prompt revisions aimed at judge-identified failures move the judge's scores as expected? Judge data alone can answer both.
 
-These patterns are documented as findings of the calibration phase, not corrected as rubric defects. The locked rubric proceeds to Day 2 with both readings explicit.
+All calibration predictions are mine. They are judgments, not ground truth, so calibration measures agreement with me, not correctness; row 37 shows at least one of my predictions was wrong.
 
----
+Next steps are a second human annotator on 50 to 100 variants and a second judge model. This study uses one judge (`claude-haiku-4-5`, temperature 0) for cost and reproducibility.
 
-## Methodological scope and limitations
-
-The judge's outputs are not validated against human annotation. The study is comparative — it asks whether the judge produces score patterns that diverge from the surface metrics in ways consistent with the metric blind spots identified by the prior scoring ranges study, and whether prompt revisions designed against judge-surfaced quality patterns shift the judge-score distribution as expected. Both questions are answerable with judge data alone.
-
-Predictions in the Day 1 calibration set were produced by a single annotator (the project author). Predictions are themselves judgments, not ground truth; the calibration measures predictor-judge alignment, not judge correctness in any absolute sense. At least one prediction (calibration row 37) was demonstrably incorrect in a way the judge surfaced.
-
-Calibration against human judgment on a sampled subset (50-100 variants scored by a second annotator) is named as future work. Inter-judge agreement using a second LLM judge is also reserved for future work. The current study uses a single judge model (`claude-haiku-4-5` at temperature 0) for cost and reproducibility.
-
-The judge was chosen from the Claude family rather than OpenAI to avoid self-preference bias — allo's primary backend in the scoring ranges aggregate is `gpt-4o-mini`, and OpenAI judges have measured self-preference bias on OpenAI-generated text. Claude Haiku 4.5 has no such relationship to the variants under judgment.
+I used a Claude model as judge because the main generator in the aggregate is `gpt-4o-mini`, and OpenAI judges have shown a measurable preference for OpenAI-generated text.

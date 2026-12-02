@@ -1,225 +1,102 @@
 # LLM-as-judge evaluation
 
-A study using a large language model as a structured evaluator for the
-quality of allo's generated variants. The judge provides per-variant
-semantic-equivalence and naturalness scores on a 1-5 Likert scale, grounded
-in an anchored rubric and validated against a held-out calibration set.
+This study uses an LLM to score each allo variant for semantic equivalence and naturalness on a 1 to 5 scale, using an anchored rubric checked against a calibration set.
 
-The study has two arms. This document covers the main arm: rubric design,
-calibration, and aggregate scoring across 16,962 variants from the four
-generation strategies. The prompt-engineering arm — targeted revisions to
-four constrained-rewriting transforms based on judge-surfaced failure modes
-— is documented in [`prompt_revisions.md`](./prompt_revisions.md).
+There are two parts. This document covers the rubric, calibration, and scoring of 16,962 variants across the four generation strategies. The second part, revising four constrained-rewriting transforms based on what the judge found, is in [`prompt_revisions.md`](./prompt_revisions.md).
 
-**Headline findings:**
+**Main findings**
 
-1. **Judge and surface metrics measure largely different things.** Spearman
-   correlation between semantic similarity and judge equivalence is +0.188
-   overall; between log perplexity and judge naturalness, −0.120. Surface
-   metrics surface what they measure (vector closeness, GPT-2 unsurprisingness)
-   and the judge surfaces what it was asked to measure (intent equivalence,
-   standalone fluency). These targets only partially overlap.
+1. **The judge and the surface metrics mostly measure different things.** Spearman correlation is +0.188 between similarity and judge equivalence, and −0.120 between log perplexity and judge naturalness. Similarity measures vector closeness and perplexity measures how unsurprising GPT-2 finds a string; the judge measures whether the intent is the same and whether the utterance sounds natural. These only partly overlap.
 
-2. **MLM substitution has a substantial equivalence problem invisible to
-   surface metrics.** MLM variants have a median semantic similarity of 0.87
-   (high) and a median judge equivalence of 2 (low). The surface metric is
-   measuring vector closeness of single-word substitutions; the judge is
-   measuring whether the substituted variant means the same thing. 1,840
-   MLM variants have similarity >0.85 and judge equivalence ≤2.
+2. **MLM substitution has a large equivalence problem that the surface metrics miss.** MLM variants have a median similarity of 0.87 but a median judge equivalence of 2. 1,840 MLM variants have similarity above 0.85 and equivalence of 2 or below.
 
-3. **The four generation strategies show distinct quality profiles.**
-   `llm_paraphrase` is the strongest performer (88.8% clean rate, both
-   dimensions ≥4). `constrained` is solid with per-transform variation
-   (see prompt_revisions.md). `mlm_substitution` and `expansion` have
-   characteristic dimension-asymmetries: MLM has high naturalness but
-   poor equivalence; expansion has poor equivalence by design but the
-   highest naturalness of any strategy (99.5% rated ≥4).
+3. **Each strategy fails differently.** `llm_paraphrase` is best (88.8% score 4 or higher on both dimensions). `constrained` is solid but varies by transform. MLM sounds natural but changes meaning. Expansion changes meaning by design and has the highest naturalness of any strategy (99.5% rated 4 or higher).
 
-## Background
+## Why add a judge
 
-allo scores every generated variant on two surface metrics: semantic
-similarity (cosine distance between sentence embeddings via
-`all-MiniLM-L6-v2`) and perplexity (GPT-2). The scoring ranges study
-(`scoring_ranges.md`) characterized these metrics across ~17K variants
-on the 117-seed test set and identified three blind spots that limit
-their reliability as quality signals:
+allo scores variants on cosine similarity (`all-MiniLM-L6-v2`) and GPT-2 perplexity. The scoring ranges study (`scoring_ranges.md`) found three blind spots in those metrics:
 
-1. **Named entity sensitivity.** Sentence embeddings treat numeric tokens,
-   times, and named entities as semantically equivalent when they should
-   not be. "Set a timer for 8am" and "Set a timer for 9am" have similarity
-   ~0.93 by `all-MiniLM-L6-v2`, but they refer to different times.
+1. **Named entities and numbers.** Similarity handles these inconsistently. "Set a timer for 8am" and "Set a timer for 9am" score about 0.93 despite meaning different things, while "what's the capital of australia" and "what's the capital of babylon" score 0.059, as if they were unrelated.
+2. **Synonymy.** "kill the lights" and "turn off the lights" score about 0.62 despite meaning the same thing.
+3. **Perplexity on short disfluent utterances.** GPT-2 gives "um can you remind me to" very high perplexity even though it is normal speech.
 
-2. **Synonymy gaps.** Embeddings sometimes score true synonyms low — "kill
-   the lights" and "turn off the lights" have similarity ~0.62 despite
-   being communicatively equivalent.
-
-3. **Compound perplexity pathology on short disfluent seeds.** GPT-2
-   assigns very high perplexity to short utterances with filler words
-   ("um can you remind me to") even when they are perfectly fluent
-   conversational speech.
-
-These blind spots motivated adding a third evaluation signal that scores
-variant quality on different criteria from the surface metrics. An LLM-as-judge
-approach is natural for this: the judge can be asked to read the seed and
-variant together, evaluate intent equivalence holistically, and reason about
-naturalness in a way that doesn't reduce to perplexity. The cost is the
-judge's own biases and inconsistencies, which the calibration step addresses.
+An LLM judge can read seed and variant together and assess intent directly. The judge has its own biases, which is what the calibration step checks.
 
 ## Method
 
-### Judge model and prompt
+### Model and prompt
 
-The judge is `claude-haiku-4-5` invoked via the Anthropic batch API at
-temperature 0 with prompt caching. Batch mode provides a 50% cost discount
-relative to the synchronous API; prompt caching reduces cost further by
-amortizing the rubric and worked examples across the 16,962 calls.
+The judge is `claude-haiku-4-5`, run through the Anthropic batch API at temperature 0 with prompt caching. Batch mode halves the cost, and caching spreads the cost of the rubric and examples across all 16,962 calls.
 
-The judge prompt is locked at `PROMPT_VERSION="v1.0-locked"` and stored in
-`evaluation/studies/judge_prompt.py`. The prompt version is written into
-every scored row's `judge_prompt_version` column so downstream analyses can
-match scores to the rubric they were produced under. Any change to the
-prompt bumps the version and invalidates prior aggregates.
+The prompt is locked as `PROMPT_VERSION="v1.0-locked"` in `evaluation/studies/judge_prompt.py`. Every scored row records the prompt version, and any prompt change bumps the version and invalidates earlier aggregates.
 
-### Two dimensions
+### Dimensions
 
-The judge scores on two dimensions:
+- **Semantic equivalence:** does the variant express the same intent as the seed?
+- **Naturalness:** would a native English speaker say this?
 
-- **Semantic equivalence:** does the variant express the same intent as
-  the seed? Scored 1-5 with anchored rubric.
-- **Naturalness:** would a native English speaker say this? Scored 1-5
-  with anchored rubric.
+I also considered a third dimension, intent preservation, and dropped it. On the calibration set it tracked equivalence almost exactly, and inspection showed it was the same construct under another name.
 
-A third dimension, **intent preservation**, was considered during rubric
-design and dropped. Intent preservation overlapped substantially with
-semantic equivalence — judge variance within the calibration set was
-near-zero between the two, and inspection showed they were measuring the
-same underlying construct under different labels. Two dimensions are simpler
-to interpret and don't lose signal.
+Naturalness is judged on the variant alone, without the seed. Read next to the seed, natural variants can sound stilted (the reader expects a paraphrase), and odd ones can seem fine. Judging the variant alone removes that effect.
 
-Naturalness is judged **as a standalone utterance**, not in the context of
-the seed. This is a deliberate choice: many natural conversational variants
-sound stilted when read alongside the seed they were generated from (because
-the reader expects a paraphrase, not a stand-alone), and many surface-natural
-variants are nonsense when the seed context is added. Standalone framing
-removes the context bias and makes the metric stable.
+### Rubric
 
-### Anchored rubric with worked examples
+Each dimension has a 1 to 5 anchored rubric with worked examples. Full version in [`rubric.md`](./rubric.md).
 
-Each dimension has a 1-5 anchored rubric with worked examples. The full
-rubric is in [`rubric.md`](./rubric.md); briefly:
+- **Equivalence 5, equivalent:** same proposition, request, or question; includes paraphrases with little shared vocabulary
+- **Equivalence 4, closely related:** same core meaning with a minor shift in scope, specificity, emphasis, or politeness
+- **Equivalence 3, adjacent:** related but meaningfully different action, scope, or referent in the same domain
+- **Equivalence 2, loosely related:** shares structure or topic but says something substantially different; includes changed named entities
+- **Equivalence 1, unrelated**
 
-- **Equivalence 5:** Same intent, no information added or lost.
-- **Equivalence 4:** Same intent with minor surface variation or one
-  acceptable additional context word.
-- **Equivalence 3:** Mostly same intent with some addition/omission.
-- **Equivalence 2:** Different intent with overlapping topic.
-- **Equivalence 1:** Different intent or opposite meaning.
+- **Naturalness 5, fluent:** natural English; short or casual utterances are fine
+- **Naturalness 4, slightly marked:** fluent but mildly unidiomatic
+- **Naturalness 3, awkward:** grammatical but stilted
+- **Naturalness 2, strained:** grammatical problems or odd collocations, meaning still recoverable
+- **Naturalness 1, broken:** ungrammatical or incoherent
 
-- **Naturalness 5:** Sounds completely natural; could appear in real speech.
-- **Naturalness 4:** Mostly natural with minor awkwardness.
-- **Naturalness 3:** Comprehensible but stilted or unusual phrasing.
-- **Naturalness 2:** Grammatically odd or clearly machine-generated.
-- **Naturalness 1:** Ungrammatical or nonsensical.
+The prompt has three worked examples: a clean paraphrase (5/5), a named-entity swap (equivalence 2, naturalness 5), and a paraphrase with almost no shared vocabulary (5/5). They ground the anchors, but they can also pull scores on nearby variants toward the example's verdict (see Limitations).
 
-The prompt includes three worked examples covering high-, medium-, and
-low-quality variants. These examples ground the judge's understanding of
-the rubric anchors. The cost is that the judge's behavior on cases close
-to the anchors may be biased toward the anchor verdict — a limitation
-documented below.
+### Cost
 
-### Cost and scale
+The full run cost $14, about $0.0008 per call. Without batching and caching it would have been about $56.
 
-Total cost for the aggregate run was $14 across 16,962 variants. Mean cost
-per call was approximately $0.0008 using batch API and prompt caching.
-This is significantly cheaper than running the same judging synchronously
-without caching (~$56 estimated) and made full-aggregate scoring affordable.
+## Calibration
 
-## Calibration (Day 1)
+Before the full run, I scored 50 variants myself and compared my scores with the judge's, then looked at every disagreement before locking the prompt.
 
-Before running the judge on the full aggregate, a 50-variant calibration
-set was scored both by Ellis (predicted Likert) and by the judge, with
-disagreements analyzed before locking the prompt.
+### Calibration set
 
-### Calibration set construction
+50 variants from a pilot run, stratified across:
 
-50 variants drawn from a pilot generation run, stratified across:
+- all four strategies (about 12 each)
+- the three blind spots above (16 variants)
+- a range of quality: clear successes, clear failures, and ambiguous cases
 
-- All four generation strategies (~12 per strategy)
-- The three identified surface-metric blind spots (16 variants targeting
-  named-entity sensitivity, synonymy gaps, and short-disfluent-seed
-  perplexity pathology)
-- A range of expected quality levels (clean successes, clear failures,
-  ambiguous middle)
+The 16 blind-spot cases matter most, since they test whether the judge gets right what the surface metrics get wrong.
 
-The blind-spot cases are the most important subset: they test whether the
-judge correctly disambiguates the surface-metric failure modes the study
-exists to address.
-
-### Calibration results
-
-Judge-predictor agreement:
+### Results
 
 | Dimension | Exact match | Within ±1 |
 |:---|---:|---:|
 | Equivalence | 56% | 88% |
 | Naturalness | 64% | 92% |
 
-All 16 blind-spot cases were judged correctly. Specifically:
+The judge got all 16 blind-spot cases right. It caught changed times, dates, and names despite high similarity; rated "kill the lights" equivalent to "turn off the lights" despite low similarity; and rated short disfluent utterances natural despite high perplexity.
 
-- Named-entity cases: the judge correctly distinguished variants with
-  changed times, dates, or proper nouns even when surface similarity was
-  high.
-- Synonymy gap cases: the judge correctly rated "kill the lights" and
-  "turn off the lights" as semantically equivalent despite low surface
-  similarity.
-- Compound-perplexity cases: the judge correctly rated short disfluent
-  seeds as natural despite GPT-2's high perplexity.
+I took the within-±1 rates and the 16/16 blind-spot result as enough to proceed.
 
-The within-±1 agreement rates and 16/16 blind-spot accuracy were treated
-as a green light to proceed with aggregate scoring.
+### What calibration does and doesn't show
 
-### What calibration validates and what it doesn't
+**One annotator.** I produced all 50 reference scores. Calibration shows the judge agrees with me, not that either of us is right. The blind-spot cases have unambiguous answers and give some protection, but most of the set does not. Inter-annotator agreement on a 50 to 100 variant subset (Cohen's κ or Krippendorff's α) is the obvious next step.
 
-Two important honesty notes about what this calibration tells us:
+**Anchor leakage.** Row 1 of the calibration set was the named-entity worked example verbatim, and the judge gave it a word-for-word identical rationale. Few aggregate variants will be that close to an example, but ones in the general neighborhood may be pulled toward it. Replacing the examples with synthetic seeds outside the test distribution would remove this.
 
-**Single-annotator predictions.** All 50 predicted Likert scores were
-produced by one annotator (Ellis). What calibration validates is
-*predictor-judge alignment*, not *absolute correctness*. If the predictor's
-intuitions are systematically biased, the judge can closely match the
-predictor and both can be wrong together. The blind-spot cases provide
-some protection against this (they target known failure modes with
-unambiguous ground truth) but the bulk of the 50-variant set does not.
+## Full scoring run
 
-A meaningful next step is inter-annotator agreement on a 50-100 variant
-subset with multiple annotators, computing Cohen's κ or Krippendorff's α
-between annotators and between annotators and the judge. This is named in
-the future work section.
+The judge scored 16,959 of 16,962 variants (99.98%) from the scoring ranges aggregate at `--n=50`. The three failures were one API error, one malformed JSON response, and one batch timeout. Cost $14; about 4 hours including batch wait.
 
-**Anchor leakage.** The prompt contains three worked examples for grounding.
-Row 1 of the calibration set was a near-verbatim variant of the
-high-equivalence worked example, and the judge scored it identically. This
-confirms anchor leakage: variants close to the worked examples get scored
-toward the worked-example verdict. The aggregate scoring is unlikely to
-include many variants this close to the anchors, but variants in the
-broader neighborhood of an anchor may be biased toward it.
-
-A future revision could replace the worked examples with synthetic seeds
-that don't appear in the actual evaluation distribution, eliminating
-leakage entirely. This is also named in future work.
-
-## Aggregate scoring (Day 2)
-
-The full Day 2 run scored 16,962 variants from the scoring-ranges aggregate
-at `--n=50`. 16,959 were successfully scored (99.98% success rate). The
-three failures break down as:
-
-- 1 `api_error` (transient network failure)
-- 1 `parse_failed` (judge returned malformed JSON)
-- 1 `expired` (batch timeout on a single variant)
-
-Total cost: $14. Wall-clock time (including batch wait): roughly 4 hours.
-
-### Per-strategy headline distributions
+### Results by strategy
 
 | Strategy | n | Mean eq | %eq≤2 | %eq≥4 | Mean nat | %nat≤2 | %nat≥4 | Clean rate |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -228,65 +105,26 @@ Total cost: $14. Wall-clock time (including batch wait): roughly 4 hours.
 | mlm_substitution | 5,274 | 2.29 | **75.0%** | 14.9% | 3.34 | 35.9% | 51.7% | 8.8% |
 | expansion | 1,388 | 2.70 | 43.5% | 14.4% | **4.83** | 0.1% | **99.5%** | 14.4% |
 
-Clean rate = % of variants rated ≥4 on both dimensions.
+Clean rate = share of variants rated 4 or higher on both dimensions.
 
-The four strategies are striking in how differently they fail:
+**`llm_paraphrase`** works: 88.8% clean, 1.5% equivalence failures. This is the strategy closest to what the judge is measuring.
 
-**`llm_paraphrase`** is the unambiguous winner. 88.8% of variants are clean
-on both dimensions, and only 1.5% have equivalence failures. This is
-expected — paraphrasing is the strategy most directly aligned with the
-judge's equivalence-and-naturalness target. The strategy works.
+**`constrained`** has a mean equivalence of 3.81 and a 54.9% clean rate, with wide variation by transform. Four transforms (`negative_framing`, `modal_should`, `passive_voice`, `time_framed`) account for a disproportionate share of failures; v1.1 revised them (see `prompt_revisions.md`). The other eleven range from `indirect_need` (mean equivalence 4.46) to `progressive_desire` (3.50).
 
-**`constrained`** is solid baseline quality with substantial per-transform
-variation. Mean equivalence 3.81, clean rate 54.9%. The per-transform
-breakdown reveals four transforms (negative_framing, modal_should,
-passive_voice, time_framed) carrying disproportionate failure mass. These
-were addressed by the v1.1 prompt revisions documented in
-`prompt_revisions.md`. The eleven other transforms range from
-`indirect_need` (mean equiv 4.46) to `progressive_desire` (mean equiv 3.50).
+**`mlm_substitution`** has a structural problem: 75% of variants score 2 or below on equivalence. DistilBERT's single-word substitutions are grammatical (naturalness mean 3.34; 51.7% rated 4 or higher) but often change the action or the referent. The judge sees this; similarity doesn't (median 0.87). This is the clearest case of the two kinds of metric diverging, and the most important finding for allo's design.
 
-**`mlm_substitution`** has a structural equivalence problem. 75% of MLM
-variants have equivalence ≤2. The pattern is consistent across seeds:
-single-word lexical substitutions via DistilBERT's fill-mask predictions
-produce variants that are *grammatically natural* (naturalness mean 3.34,
-51.7% rated ≥4) but *semantically incorrect* relative to the seed.
-Substituting a word in "turn off the lights" with one of DistilBERT's
-top context-conditioned predictions often produces a different action
-or different referent. The judge recognizes this; the surface similarity
-metric does not (median sim 0.87 on MLM variants).
+**`expansion`** scores low on equivalence by design (43.5% at 2 or below), since it generates adjacent intents. It has the highest naturalness (99.5% at 4 or higher) because the LLM writes fresh utterances instead of transforming the seed. Filter expansion output on equivalence, or treat it as non-paraphrase data, before using it for training.
 
-This finding is the clearest demonstration that the surface and judge
-metrics measure different things, and the most action-relevant finding
-for allo's design. See [Surface-metric correlation](#surface-metric-correlation)
-below and [Implications](#implications-for-allo) for follow-up.
+## Correlation with surface metrics
 
-**`expansion`** is dimension-asymmetric. Equivalence is low by design
-(43.5% rated ≤2): expansion is explicitly intended to produce
-semantically-adjacent intents, not paraphrases. Naturalness is the
-highest of any strategy (99.5% rated ≥4) because expansion variants
-are LLM-generated fresh utterances rather than mechanical transformations
-of the seed. This is the expected profile for an expansion strategy and
-the existing documentation in `allo/generate.py` and the main README
-correctly characterizes it. Practitioners using expansion-mode output
-should filter on equivalence (or accept that expansion variants are not
-paraphrases) before ingesting to training data.
+### Overall Spearman (n=16,959)
 
-## Surface-metric correlation
+- Similarity vs judge equivalence: +0.188
+- Log perplexity vs judge naturalness: −0.120
 
-The most interesting analytic finding from the aggregate run is how
-weakly the judge scores correlate with the surface metrics they
-complement.
+Both go in the expected direction, but they are weak.
 
-### Overall Spearman correlations (n=16,959)
-
-- **Similarity vs judge equivalence:** +0.188
-- **Log perplexity vs judge naturalness:** −0.120
-
-Both correlations are in the expected direction but small in magnitude.
-A Spearman of +0.188 means similarity and judge equivalence share a weak
-monotonic relationship but explain very little of each other's variance.
-
-### Per-strategy Spearman correlations
+### By strategy
 
 | Strategy | sim ↔ judge_equiv | log(ppl) ↔ judge_natural |
 |:---|---:|---:|
@@ -295,32 +133,14 @@ monotonic relationship but explain very little of each other's variance.
 | mlm_substitution | +0.389 | −0.198 |
 | expansion | +0.127 | −0.096 |
 
-The per-strategy view reveals texture the overall number obscures:
+**MLM has the strongest similarity–equivalence correlation (+0.389).** Within MLM, similarity does track equivalence: variants above about 0.95 are usually the original word or a true synonym, and lower ones changed meaning. The problem is that the whole MLM distribution is shifted, with high similarity (median 0.87) and low equivalence (median 2), so most MLM variants look fine on similarity and fail on the judge.
 
-- **MLM has the strongest sim↔equiv correlation (+0.389),** which is
-  surprising at first glance but makes sense on reflection. Within the MLM
-  variant set, similarity does meaningfully track equivalence — variants
-  with very high similarity (above ~0.95) tend to be substitutions where
-  the model produced the original word or a true synonym; variants with
-  lower similarity are substitutions that changed meaning. The correlation
-  is real within MLM. The reason similarity is misleading overall is that
-  the MLM distribution is shifted high (median 0.87) and the equivalence
-  distribution is shifted low (median 2), so most MLM variants live in the
-  surface "looks good" region while being judged "doesn't match" by the
-  judge.
+**Expansion has the weakest (+0.127).** The judge rates most expansion variants low on equivalence whatever their similarity.
 
-- **Expansion has the weakest sim↔equiv correlation (+0.127),** which
-  reflects that within expansion variants, similarity simply doesn't
-  predict whether the judge will call a variant equivalent or not.
-  Expansion variants vary in similarity but the judge rates most of them
-  low on equivalence regardless.
+### Where the metrics disagree
 
-### Disagreement regions
+**Equivalence 2 or below with similarity above 0.85: 2,178 variants**
 
-The most action-relevant view of judge-surface divergence is counting
-variants where the two metrics disagree sharply.
-
-**Variants with judge_equiv ≤ 2 AND similarity > 0.85:** 2,178
 | Strategy | n |
 |:---|---:|
 | mlm_substitution | 1,840 |
@@ -328,175 +148,80 @@ variants where the two metrics disagree sharply.
 | expansion | 27 |
 | llm_paraphrase | 23 |
 
-The MLM dominance here (84.5% of all such disagreements) is the
-quantitative form of the structural equivalence problem described above.
-1,840 MLM variants pass the surface similarity threshold a practitioner
-might apply (similarity > 0.85) but fail the judge's equivalence check.
-If allo's similarity score is used as the gate for training-data
-ingestion, those 1,840 variants are false positives.
+MLM accounts for 84.5% of these. If similarity above 0.85 were the gate for training data, those 1,840 MLM variants would get through as false positives.
 
-**Variants with judge_natural ≤ 2 AND perplexity < 200:** 1,291
+**Naturalness 2 or below with perplexity under 200: 1,291 variants**
+
 | Strategy | n |
 |:---|---:|
 | mlm_substitution | 946 |
 | constrained | 334 |
 | llm_paraphrase | 11 |
 
-The MLM dominance here (73%) reflects that low-perplexity MLM variants
-can be locally fluent in the bigram/trigram sense GPT-2 captures while
-being globally awkward — substituting a word may produce a sentence
-that's locally probable but semantically forced.
+MLM accounts for 73%. A substituted word can be locally probable, which is what GPT-2 rewards, while making the sentence as a whole awkward.
 
-## The prompt-engineering arm
+## Prompt revisions
 
-The constrained-rewriting per-transform diagnostic (Day 4) identified four
-transforms with single linguistically diagnosable failure mechanisms.
-Revised v1.1 prompts addressed each, validated on the same locked judge
-in Day 5. Full results in [`prompt_revisions.md`](./prompt_revisions.md).
-Summary: all four revisions improved their targeted dimensions, none
-degraded their non-targeted dimensions, and the v1.1 prompts are now
-committed in `allo/generate.py` at `CONSTRAINT_VERSION = "v1.1"`.
+A per-transform analysis of constrained rewriting found four transforms that each had a single, linguistically identifiable failure. I revised the prompts and re-scored them with the same locked judge. All four improved on the targeted dimension and none got worse elsewhere. The v1.1 prompts are in `allo/generate.py` (`CONSTRAINT_VERSION = "v1.1"`). Details in [`prompt_revisions.md`](./prompt_revisions.md).
 
-The prompt-engineering arm demonstrates that the judge is useful for more
-than aggregate measurement: it surfaces specific actionable failure modes
-that drive targeted improvements to allo's generation strategies.
+This shows the judge is useful beyond aggregate numbers: it points to specific failures you can fix.
 
-## Implications for allo
+## What this means for allo
 
-### Three known surface-metric limitations are confirmed
+**The three surface-metric problems are confirmed** on the full aggregate. They are listed in the README under "Known metric problems."
 
-The named-entity sensitivity, synonymy-gap, and compound-perplexity-pathology
-limitations identified in `scoring_ranges.md` are confirmed by the judge
-data on the full aggregate. These are documented in `allo/README.md` under
-"Known metric limitations" so practitioners are aware before applying
-similarity- or perplexity-based filtering.
+**MLM needs a redesign, not prompt changes.** Options:
 
-### MLM strategy-level redesign deferred to future work
+1. Substitute only where the context strongly constrains the word (DistilBERT's top prediction is confident and its top 5 are close synonyms).
+2. Score MLM output with the judge and keep equivalence 3 or above. This costs money but would salvage the strategy.
+3. Replace MLM with a constrained LLM call that produces single-word synonyms. This gives up MLM's main advantage of not needing an API.
 
-The judge data shows MLM substitution has a structural equivalence problem
-beyond the scope of prompt engineering. The strategy generates lexically
-diverse variants that are largely not equivalent to the seed. Three paths
-forward are conceivable:
+I didn't pursue any of these here; the fix is a redesign of the strategy, which is a separate study.
 
-1. **Restrict MLM to content words with strong contextual constraints.**
-   The current implementation operates over every content word position.
-   Limiting it to positions where the surrounding context strongly
-   determines the lexical choice (e.g., where DistilBERT's top prediction
-   has high confidence and the top 5 predictions are close synonyms)
-   might filter out the bulk of the failure cases.
+**Judge as an optional metric.** A `--use-judge` flag (off by default, because of cost and latency) could add judge scores to the CSV. The runner already exists at `evaluation/studies/llm_judge_batch.py`.
 
-2. **Post-hoc equivalence filtering using the judge.** Score every MLM
-   variant with the judge and filter on equivalence ≥3. This adds cost
-   but would salvage the strategy as a generator of high-confidence
-   substitutions.
+**Constrained rewriting v1.1** is committed. See `prompt_revisions.md`.
 
-3. **Replace MLM with a different lexical-variation mechanism.** E.g.,
-   a constrained LLM call that produces single-word substitutions with
-   explicit synonym constraints. This loses the "no-API-needed" property
-   that motivated MLM in the first place.
+## Limitations
 
-None of these are pursued in this study. The decision rationale is that
-prompt-engineering against MLM doesn't address the underlying mechanism;
-the strategy itself needs redesign, which is a larger scope than this
-study's close-out.
+Most important first.
 
-### Judge as a third metric behind a flag
+**One annotator for calibration.** As above, calibration shows the judge agrees with me, not that the scores are correct.
 
-A natural future addition is `--use-judge` on `allo` CLI and a corresponding
-toggle in the Streamlit UI that scores variants with the judge in addition
-to similarity and perplexity. This would be off by default (judge calls
-cost money and add latency) and on when the practitioner explicitly opts
-in. Implementation is straightforward — the judge runner already exists
-at `evaluation/studies/llm_judge_batch.py`. This is named in Day 7.
+**Anchor leakage.** Variants near the three worked examples may be pulled toward their scores.
 
-### Constrained rewriting v1.1 ships
+**One judge model.** Everything was scored by `claude-haiku-4-5`. Other models would reveal which findings depend on this judge.
 
-Already committed. See `prompt_revisions.md`.
+**No human labels on the full set.** Spot checks agree with the judge, but they weren't systematic.
 
-## Limitations of this study
+**Naturalness judged without context.** Variants that only make sense after the seed, such as elliptical replies, may be underrated. This mostly affects expansion.
 
-Listed in priority order — the most important come first.
+**One seed set.** All results come from the 117-seed set in `seed_set_methodology.md` and may not hold for longer utterances or other domains.
 
-**Single-annotator calibration.** All 50 calibration predictions were
-produced by one annotator (Ellis). The calibration validates predictor-judge
-alignment, not absolute correctness. The blind-spot cases provide some
-protection against systematic predictor bias but most of the calibration
-set does not.
+## Next steps
 
-**Anchor leakage from worked examples.** The judge prompt contains three
-worked examples. Variants close to these examples may be biased toward
-the worked-example verdict. The aggregate scoring is unlikely to contain
-many variants this close, but variants in the broader anchor neighborhood
-may be biased.
+Roughly in order of value for effort:
 
-**No inter-judge agreement.** The aggregate scoring used a single judge
-model (`claude-haiku-4-5`). Running the same calibration set through
-multiple judge models (different sizes or providers) would surface judge
-biases that single-model scoring cannot detect.
-
-**No human gold standard on the aggregate.** The 16,959 aggregate scores
-have no human ground truth. Spot-checking suggests the judge tracks well
-with manual inspection, but this is not systematic.
-
-**Naturalness as standalone framing tradeoff.** Judging naturalness on
-the variant in isolation (rather than alongside the seed) is a deliberate
-design choice that has tradeoffs. Variants whose naturalness depends on
-context — e.g., elliptical responses that only make sense after the seed
-— may be scored lower than they would be in a contextual rubric. This
-mostly affects expansion variants.
-
-**Single seed set.** All scoring was done on the 117-seed test set from
-`seed_set_methodology.md`. The findings are specific to this distribution
-of intent types, syntactic structures, and domains. Generalization to
-different seed distributions (e.g., longer utterances, different domains)
-is not validated.
-
-## Future work
-
-In rough order of value relative to effort:
-
-1. **Human inter-annotator agreement on a 50-100 variant subset.** Recruit
-   2-3 linguistically-trained annotators, score a subset of the aggregate,
-   compute Krippendorff's α between annotators and between annotators and
-   judge. This is the single highest-value follow-up: it would
-   substantially strengthen the calibration claim and provide a real
-   ground truth for evaluating the judge's biases.
-
-2. **MLM strategy-level redesign.** Implement the confidence-gated generation path (option 1 in the implications section):
-    restrict MLM     substitution to positions where DistilBERT's top prediction has high confidence and the top-5 candidates form a coherent synonym set. Validate with the judge against the v1.0 MLM baseline using pre-registered success criteria (targeted equivalence improvement, naturalness non-degradation, retained variant volume above a floor). 
-
-3. **Inter-judge agreement.** Run the calibration set through one or two
-   additional judge models (e.g., a smaller Anthropic model and a non-Anthropic
-   model). Differences between judges indicate which findings are
-   judge-specific vs. robust across judges.
-
-4. **Synthetic worked examples in the rubric.** Replace the current worked
-   examples with synthetic seeds that don't appear in any evaluation
-   distribution. Eliminates anchor leakage. Requires re-running the
-   calibration set under the new prompt and verifying agreement is maintained.
-
-5. **Judge as a third metric in `evaluate.py`.** `--use-judge` flag, off
-   by default, that adds judge scoring to the CSV output. Documentation
-   updated to describe when judge scoring is worth the cost.
-
-6. **Cross-lingual judge calibration.** A natural next study, separate
-   from allo but reusing the rubric infrastructure: evaluate whether the
-   judge's calibration holds for variants generated in Spanish, Portuguese,
-   or Italian. This is a placeholder for a separate project.
+1. **Inter-annotator agreement.** Have 2 or 3 linguistically trained annotators score 50 to 100 variants and compute Krippendorff's α among annotators and against the judge. This would do the most to strengthen the calibration.
+2. **MLM redesign.** Build option 1 above and compare it with the v1.0 baseline using the judge, with success criteria set in advance: better equivalence, no loss of naturalness, and volume above a floor.
+3. **Second judge model.** Run the calibration set through one or two other models, including one from another provider.
+4. **Synthetic worked examples.** Replace the examples with seeds outside the evaluation set to remove anchor leakage, then re-check calibration.
+5. **`--use-judge` in `evaluate.py`**, off by default.
+6. **Cross-lingual calibration.** Check whether the judge's calibration holds for Spanish, Portuguese, or Italian variants, as a separate project.
 
 ## Reproducibility
 
-**Code:**
-- Judge runner: `evaluation/studies/llm_judge_batch.py`
-- Locked judge prompt: `evaluation/studies/judge_prompt.py` (`PROMPT_VERSION="v1.0-locked"`)
+**Code**
+- Runner: `evaluation/studies/llm_judge_batch.py`
+- Prompt: `evaluation/studies/judge_prompt.py` (`PROMPT_VERSION="v1.0-locked"`)
 - Rubric: `evaluation/results/llm_judge/rubric.md`
 
-**Data:**
-- Aggregate input: `evaluation/results/scoring_ranges/scoring_ranges_aggregate.csv`
-- Aggregate output: `evaluation/runs/llm_judge_aggregate_v1.csv` (16,962 rows, 16,959 scored)
+**Data**
+- Input: `evaluation/results/scoring_ranges/scoring_ranges_aggregate.csv`
+- Output: `evaluation/runs/llm_judge_aggregate_v1.csv` (16,962 rows, 16,959 scored)
 - Calibration: `evaluation/runs/judge_calibration_audited.csv`
 
-**To regenerate aggregate scoring:**
+**To rerun**
 
 ```bash
 python -m evaluation.studies.llm_judge_batch \
@@ -504,20 +229,12 @@ python -m evaluation.studies.llm_judge_batch \
     --output evaluation/runs/llm_judge_aggregate_v1.csv
 ```
 
-Cost: ~$14 batch API + caching. Wall-clock: ~4 hours including batch wait.
-
-**Configuration:**
-- Judge model: `claude-haiku-4-5`
-- Temperature: 0
-- Batch API: enabled
-- Prompt caching: enabled
+About $14 and 4 hours. Settings: `claude-haiku-4-5`, temperature 0, batch API and prompt caching on.
 
 ## See also
 
-- [`prompt_revisions.md`](./prompt_revisions.md) — the prompt-engineering arm
-- [`rubric.md`](./rubric.md) — full anchored rubric with worked examples
-- [`scoring_ranges.md`](../scoring_ranges/scoring_ranges.md) — surface-metric
-  characterization that motivated this study
-- [`seed_set_methodology.md`](../../seed_set_methodology.md) — the 117-seed
-  test set used throughout
-- [`volume_sweep.md`](../volume_sweep/volume_sweep.md) — earlier scaling study
+- [`prompt_revisions.md`](./prompt_revisions.md): the prompt revisions
+- [`rubric.md`](./rubric.md): full rubric with worked examples
+- [`scoring_ranges.md`](../scoring_ranges/scoring_ranges.md): the surface-metric study that motivated this one
+- [`seed_set_methodology.md`](../../seed_set_methodology.md): the 117-seed test set
+- [`volume_sweep.md`](../volume_sweep/volume_sweep.md): the earlier volume study
